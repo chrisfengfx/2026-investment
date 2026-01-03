@@ -1,0 +1,306 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, collection } from 'firebase/firestore';
+import { Chart as ChartJS, ArcElement, Tooltip, Legend, CategoryScale, LinearScale, PointElement, LineElement, Filler } from 'chart.js';
+import { Pie, Line } from 'react-chartjs-2';
+import { Trash2, Plus, Save, Share2, Calculator, Info, CheckCircle2, Copy, Edit3, Link as LinkIcon, Download } from 'lucide-react';
+
+ChartJS.register(ArcElement, Tooltip, Legend, CategoryScale, LinearScale, PointElement, LineElement, Filler);
+
+// --- Firebase 配置 ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'invest-planner-2026';
+
+const DEFAULT_PORTFOLIO = [
+  { id: '1', name: "S&P 500 (VFV.TO)", allocation: 50, expectedReturn: 10.0, color: "#059669" },
+  { id: '2', name: "NASDAQ (XQQ.TO)", allocation: 20, expectedReturn: 13.0, color: "#10b981" },
+  { id: '3', name: "CA Dividend (VDY.TO)", allocation: 30, expectedReturn: 7.0, color: "#0284c7" }
+];
+
+const COLORS = ['#059669', '#0284c7', '#d97706', '#7c3aed', '#db2777', '#475569', '#10b981', '#3b82f6', '#f59e0b', '#8b5cf6'];
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [planName, setPlanName] = useState('我的 2026 投资计划');
+  const [initialCapital, setInitialCapital] = useState(3500);
+  const [monthlyContrib, setMonthlyContrib] = useState(250);
+  const [years, setYears] = useState(20);
+  const [portfolio, setPortfolio] = useState(DEFAULT_PORTFOLIO);
+  const [saveStatus, setSaveStatus] = useState(null);
+  const [shareId, setShareId] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [manualId, setManualId] = useState('');
+
+  // --- 初始化与自动载入 ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) { console.error("Auth failed", err); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      const params = new URLSearchParams(window.location.search);
+      const id = params.get('id');
+      if (id) loadData(id);
+      else setIsLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const loadData = async (id) => {
+    setIsLoading(true);
+    try {
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'invest_plans', id);
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setPlanName(data.planName || '载入的计划');
+        setInitialCapital(data.initialCapital);
+        setMonthlyContrib(data.monthlyContrib);
+        setPortfolio(data.portfolio);
+        setYears(data.years || 20);
+        setShareId(id);
+      }
+    } catch (err) {
+      console.error("Load failed", err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!user) return;
+    setSaveStatus('saving');
+    const newId = crypto.randomUUID().substring(0, 8); // 简化ID长度
+    const planData = {
+      planName,
+      initialCapital,
+      monthlyContrib,
+      portfolio,
+      years,
+      createdAt: new Date().toISOString(),
+      userId: user.uid
+    };
+
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'invest_plans', newId), planData);
+      setShareId(newId);
+      setSaveStatus('success');
+      setTimeout(() => setSaveStatus(null), 3000);
+    } catch (err) {
+      setSaveStatus('error');
+    }
+  };
+
+  const copyLink = () => {
+    // 构造当前环境的完整 URL
+    const fullUrl = `${window.location.href.split('?')[0]}?id=${shareId}`;
+    const dummy = document.createElement("input");
+    document.body.appendChild(dummy);
+    dummy.value = fullUrl;
+    dummy.select();
+    document.execCommand("copy");
+    document.body.removeChild(dummy);
+    alert("链接已复制！请注意：在预览环境中，链接可能受限于沙盒保护。如果无法打开，请记住下方显示的配置 ID。");
+  };
+
+  const updateAsset = (id, field, value) => {
+    setPortfolio(portfolio.map(p => p.id === id ? { ...p, [field]: field === 'name' ? value : parseFloat(value) || 0 } : p));
+  };
+
+  const totalAllocation = portfolio.reduce((sum, p) => sum + p.allocation, 0);
+  const weightedCagr = totalAllocation > 0 ? portfolio.reduce((sum, p) => sum + (p.allocation * p.expectedReturn), 0) / totalAllocation : 0;
+
+  const growth = (() => {
+    const monthlyRate = (weightedCagr / 100) / 12;
+    let currentVal = initialCapital;
+    let totalInvested = initialCapital;
+    const labels = ['现在'];
+    const valueData = [initialCapital];
+    const investedData = [initialCapital];
+    for (let i = 1; i <= years * 12; i++) {
+      currentVal = (currentVal + monthlyContrib) * (1 + monthlyRate);
+      totalInvested += monthlyContrib;
+      if (i % 12 === 0) {
+        labels.push(`${i / 12}y`);
+        valueData.push(currentVal);
+        investedData.push(totalInvested);
+      }
+    }
+    return { labels, valueData, investedData, finalValue: currentVal, totalInvested };
+  })();
+
+  if (isLoading) return <div className="flex h-screen items-center justify-center bg-stone-50"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-emerald-600"></div></div>;
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 text-slate-900 font-sans">
+      <div className="max-w-6xl mx-auto space-y-6">
+        
+        {/* Top Control Bar */}
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between items-center gap-4">
+          <div className="flex items-center gap-3 w-full md:w-auto">
+            <div className="bg-emerald-100 p-2 rounded-lg text-emerald-600"><Calculator size={24}/></div>
+            <input 
+              value={planName}
+              onChange={(e) => setPlanName(e.target.value)}
+              className="text-xl font-bold bg-transparent border-b border-transparent hover:border-slate-200 focus:border-emerald-500 focus:outline-none w-full"
+            />
+          </div>
+          <div className="flex gap-2 w-full md:w-auto">
+            <button 
+              onClick={handleSave}
+              className="flex-1 md:flex-none flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-xl font-bold transition-all active:scale-95"
+            >
+              <Save size={18}/> {saveStatus === 'saving' ? '保存中...' : '保存配置'}
+            </button>
+          </div>
+        </div>
+
+        {shareId && (
+          <div className="bg-emerald-900 text-white p-6 rounded-2xl shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
+            <div>
+              <p className="text-emerald-400 text-xs font-bold uppercase tracking-widest mb-1">配置已云同步</p>
+              <h3 className="text-lg font-bold">配置 ID: <span className="font-mono text-xl">{shareId}</span></h3>
+              <p className="text-emerald-200/60 text-xs mt-1">如果链接失效，您可以在任何时候输入此 ID 载入数据。</p>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={copyLink} className="flex items-center gap-2 bg-white/10 hover:bg-white/20 px-4 py-2 rounded-lg text-sm transition-all border border-white/20">
+                <LinkIcon size={16}/> 复制访问链接
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Inputs Section */}
+          <div className="lg:col-span-8 space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white p-6 rounded-2xl border border-slate-200">
+                <label className="text-xs font-bold text-slate-400 uppercase">初始投入 (CAD)</label>
+                <input type="number" value={initialCapital} onChange={e => setInitialCapital(parseFloat(e.target.value) || 0)} className="block w-full text-3xl font-bold mt-1 focus:outline-none text-emerald-700" />
+              </div>
+              <div className="bg-white p-6 rounded-2xl border border-slate-200">
+                <label className="text-xs font-bold text-slate-400 uppercase">每月定投 (CAD)</label>
+                <input type="number" value={monthlyContrib} onChange={e => setMonthlyContrib(parseFloat(e.target.value) || 0)} className="block w-full text-3xl font-bold mt-1 focus:outline-none text-emerald-700" />
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="font-bold text-lg">资产组合管理</h3>
+                <button onClick={() => setPortfolio([...portfolio, {id: Date.now().toString(), name: "新资产", allocation: 0, expectedReturn: 8.0, color: COLORS[portfolio.length % COLORS.length]}])} className="text-emerald-600 font-bold text-sm flex items-center gap-1 hover:underline">
+                  <Plus size={16}/> 添加
+                </button>
+              </div>
+              <table className="w-full">
+                <thead className="text-left text-xs text-slate-400 font-bold uppercase border-b border-slate-100">
+                  <tr>
+                    <th className="pb-3">资产名称</th>
+                    <th className="pb-3 text-right">占比%</th>
+                    <th className="pb-3 text-right">年化%</th>
+                    <th className="pb-3 w-10"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {portfolio.map(p => (
+                    <tr key={p.id} className="group">
+                      <td className="py-4 flex items-center gap-3">
+                        <div className="w-3 h-3 rounded-full" style={{backgroundColor: p.color}}></div>
+                        <input value={p.name} onChange={e => updateAsset(p.id, 'name', e.target.value)} className="font-bold text-sm bg-transparent focus:outline-none border-b border-transparent focus:border-emerald-200" />
+                      </td>
+                      <td className="py-4 text-right">
+                        <input type="number" value={p.allocation} onChange={e => updateAsset(p.id, 'allocation', e.target.value)} className="w-16 text-right font-bold text-sm" />
+                      </td>
+                      <td className="py-4 text-right">
+                        <input type="number" value={p.expectedReturn} onChange={e => updateAsset(p.id, 'expectedReturn', e.target.value)} className="w-16 text-right font-bold text-sm text-emerald-600" />
+                      </td>
+                      <td className="py-4 text-right">
+                        <button onClick={() => setPortfolio(portfolio.filter(x => x.id !== p.id))} className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all"><Trash2 size={16}/></button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-col md:flex-row gap-4 items-center bg-slate-200/50 p-4 rounded-2xl">
+              <span className="text-xs font-bold text-slate-500">载入已有配置:</span>
+              <div className="flex gap-2 w-full md:w-auto">
+                <input 
+                  placeholder="输入 ID" 
+                  value={manualId} 
+                  onChange={e => setManualId(e.target.value)}
+                  className="flex-1 md:w-32 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-mono"
+                />
+                <button onClick={() => loadData(manualId)} className="bg-slate-800 text-white px-4 py-1.5 rounded-lg text-xs font-bold">读取</button>
+              </div>
+            </div>
+          </div>
+
+          {/* Visualization Section */}
+          <div className="lg:col-span-4 space-y-6">
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-xs font-bold text-slate-400 uppercase">收益轨迹</h3>
+                <select value={years} onChange={e => setYears(parseInt(e.target.value))} className="text-xs font-bold text-emerald-600 focus:outline-none">
+                  {[5, 10, 20, 30].map(y => <option key={y} value={y}>{y}年</option>)}
+                </select>
+              </div>
+              <div className="h-48">
+                <Line 
+                  data={{
+                    labels: growth.labels,
+                    datasets: [{
+                      data: growth.valueData,
+                      borderColor: '#059669',
+                      backgroundColor: 'rgba(5, 150, 105, 0.1)',
+                      fill: true,
+                      tension: 0.4,
+                      pointRadius: 0
+                    }]
+                  }}
+                  options={{ maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { display: false }, x: { grid: { display: false }, ticks: { font: { size: 9 } } } } }}
+                />
+              </div>
+              <div className="mt-4 flex justify-between items-end border-t border-slate-100 pt-4">
+                <div>
+                  <p className="text-[10px] text-slate-400 uppercase font-bold">组合年化</p>
+                  <p className="text-xl font-bold text-emerald-600">{weightedCagr.toFixed(2)}%</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-[10px] text-slate-400 uppercase font-bold">预期终值</p>
+                  <p className="text-2xl font-black text-slate-800">${growth.finalValue.toLocaleString(undefined, {maximumFractionDigits:0})}</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 className="text-xs font-bold text-slate-400 uppercase mb-4">资产分布</h3>
+              <div className="h-48">
+                <Pie 
+                  data={{
+                    labels: portfolio.map(p => p.name),
+                    datasets: [{ data: portfolio.map(p => p.allocation), backgroundColor: portfolio.map(p => p.color), borderWidth: 2, borderColor: '#fff' }]
+                  }}
+                  options={{ maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 8, font: { size: 10 } } } } }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p className="text-center text-slate-400 text-[10px] uppercase tracking-widest pb-8">2026 投资计划云同步版 | 预览版</p>
+      </div>
+    </div>
+  );
+}
